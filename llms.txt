@@ -1,0 +1,24 @@
+# Agent Sessions
+
+> Zero-dependency local board and agent-native REST API for managing open and recent Grok, Codex, and Agy CLI sessions.
+
+- Repo: https://github.com/aeligeti/agent-sessions
+- License: MITNC-1.0 (LicenseRef-MITNC-1.0) — excludes Anthropic/Claude entities
+- Stack: Python 3 stdlib + vanilla HTML/CSS/JS (binds `127.0.0.1` only)
+
+## Key capabilities
+- Lists open and recent Grok, Codex, and Agy sessions with optional SSH peer support
+- Server-side filtered API: `GET /api/sessions?no_peer=1&cli=grok&older_than_days=30&limit=20`
+- Self-discovery schema: `GET /api/schema`
+- Transcript inspection: `GET /api/sessions/<cli>/<id>?max_turns=40&max_chars=1200`
+- Safe deletion (refuses live sessions): `POST /api/delete`, `POST /api/delete-bulk` (with `dryRun: true` and `refresh: false`)
+- CLI: `python3 server.py --dump --no-peer --limit 10`, `--inspect <id> --cli <cli>`, `--rename <id> --title "<title>"`, `--delete <id> --cli <cli>`
+
+## Docs
+- [README.md](README.md)
+- [AGENTS.md](AGENTS.md)
+- [LICENSE](LICENSE)
+
+## Related tools
+- [port-checkout](https://github.com/aeligeti/port-checkout): localhost port lease manager & PreToolUse guard hook
+- [usage-dashboard](https://github.com/aeligeti/usage-dashboard): local quota monitor & OpenAI-compatible router for Grok, Codex, and Antigravity

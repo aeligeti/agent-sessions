@@ -133,6 +133,11 @@ python3 server.py --dump --cli codex --q project --older-than-days 7 --no-peer
 python3 server.py --inspect <id> --cli codex --max-turns 20 --max-chars 12000 --no-peer
 ```
 
+## Related tools
+
+- [port-checkout](https://github.com/aeligeti/port-checkout) — localhost port lease manager & `PreToolUse` agent guard hook
+- [usage-dashboard](https://github.com/aeligeti/usage-dashboard) — agent-native quota monitor & OpenAI-compatible router for Grok, Codex, and Antigravity
+
 ## License
 
 ![Agent Sessions light mode overview](assets/overview-light.png)
