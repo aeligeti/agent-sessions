@@ -717,7 +717,7 @@ def delete_codex(sid: str) -> None:
     if not row:
         raise ValueError("unknown session")
     completed = subprocess.run(
-        [codex_bin(), "delete", sid],
+        [codex_bin(), "delete", "--force", sid],
         capture_output=True,
         text=True,
         timeout=20,
