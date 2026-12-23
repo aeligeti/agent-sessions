@@ -1,6 +1,6 @@
 # Agent Sessions
 
-> Zero-dependency local board and agent-native REST API for managing open and recent Grok, Codex, and Agy CLI sessions.
+> Zero-dependency local board and agent-native REST API for browsing, resuming, and bulk-deleting stale Grok, Codex, and Agy CLI sessions.
 
 - Repo: https://github.com/aeligeti/agent-sessions
 - License: MITNC-1.0 (LicenseRef-MITNC-1.0) — excludes Anthropic/Claude entities

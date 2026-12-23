@@ -1,7 +1,10 @@
 # Agent Sessions
 
 A lightweight local board for open and recent **Grok**, **Codex**, and **Agy**
-CLI sessions. Zero external dependencies (Python 3 stdlib + vanilla HTML/CSS/JS),
+CLI sessions — built to find, resume, and **clean up stale sessions in bulk**
+(by age such as `>7d` / `>30d`, untitled/small chats, directory, or drag-select)
+with two-step confirmation in the UI and `dryRun` previews in the REST API.
+Zero external dependencies (Python 3 stdlib + vanilla HTML/CSS/JS),
 single-machine by default, with an optional SSH peer for a second computer and a
 compact REST API for agent automation.
 
