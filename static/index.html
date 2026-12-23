@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Sessions</title>
+<script>
+  (function() {
+    try {
+      var saved = localStorage.getItem("theme");
+      var dark = saved === "dark" || (!saved && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      var density = new URLSearchParams(location.search).get("density") || localStorage.getItem("agent-sessions-density");
+      if (density === "compact") document.documentElement.dataset.density = "compact";
+    } catch (e) {}
+  })();
+</script>
+<link rel="stylesheet" href="/static/styles.css">
+
+</head>
+<body>
+<header>
+  <div class="utility">
+    <a id="home-link" class="home" href="/" hidden>Home</a>
+    <div class="brand">
+      <h1>Agent Sessions</h1>
+      <p class="subtitle">Local and optional peer Grok, Codex, and Agy CLI chats.</p>
+    </div>
+    <button id="theme-toggle" class="btn" type="button" aria-pressed="false">Dark mode</button>
+  </div>
+  <div class="stats" aria-label="Summary">
+    <div class="stat"><span class="stat-k">Open</span><span class="stat-v" id="stat-open">0</span></div>
+    <div class="stat"><span class="stat-k">Recent</span><span class="stat-v" id="stat-recent">0</span></div>
+    <div class="stat"><span class="stat-k">Selected</span><span class="stat-v" id="stat-selected">0</span></div>
+    <div class="stat"><span class="stat-k">Tools / Hosts</span><span class="stat-v stat-scope" id="stat-scope">Grok + Codex + Agy</span></div>
+  </div>
+  <p id="meta" class="meta-line">Grok, Codex, and Agy</p>
+  <p id="note"></p>
+  <details id="how" class="how">
+    <summary>Where to type</summary>
+    <ol>
+      <li>In a terminal on that machine, <code>cd</code> into the project, then type <code>grok</code>, <code>codex</code>, or <code>agy</code>. One terminal per session.</li>
+      <li>Sessions belong to the local host or an optional SSH peer host. Paste a resume line into a shell on the host that owns the session, not into the chat prompt.</li>
+      <li>Already inside Grok? Type <code>/rename</code>, <code>/resume</code>, or <code>/dashboard</code> there. Codex resumes with <code>codex resume</code>. Agy resumes with <code>agy --conversation</code>.</li>
+    </ol>
+  </details>
+  <div class="toolbar" id="toolbar">
+    <div class="row-filters">
+      <input id="q" type="search" placeholder="Filter place, title, tool, or ask" autofocus>
+      <div class="machine" role="group" aria-label="Tools">
+        <button type="button" class="btn on" data-cli="grok" aria-pressed="true">Grok</button>
+        <button type="button" class="btn on" data-cli="codex" aria-pressed="true">Codex</button>
+        <button type="button" class="btn on" data-cli="agy" aria-pressed="true">Agy</button>
+      </div>
+      <div class="machine" role="group" aria-label="Machine">
+        <button type="button" class="btn on" data-machine="both" aria-pressed="true">Both</button>
+        <button type="button" class="btn" data-machine="desktop" aria-pressed="false">Desktop</button>
+        <button type="button" class="btn" data-machine="laptop" aria-pressed="false">Laptop</button>
+      </div>
+      <div class="live-slot">
+        <span id="live-pill" class="live-pill on" role="status">Live</span>
+        <button type="button" class="btn" id="refresh">Refresh</button>
+      </div>
+    </div>
+    <div class="row-controls">
+      <label class="ctrl-label">Sort
+        <select id="sort" class="ctrl">
+          <option value="newest">Newest</option>
+          <option value="oldest">Oldest</option>
+          <option value="messages">Most messages/steps</option>
+          <option value="title">Title A-Z</option>
+        </select>
+      </label>
+      <div class="age-pair">
+        <label class="ctrl-label">Age
+          <select id="age" class="ctrl">
+            <option value="all">All</option>
+            <option value="today">Today</option>
+            <option value="7d">7d</option>
+            <option value="30d">30d</option>
+            <option value="old">&gt;30d</option>
+          </select>
+        </label>
+        <div class="ctrl-label days-label">
+          <label for="days-old">Days</label>
+          <select id="days-op" class="ctrl" aria-label="Days direction">
+            <option value="older">&gt;=</option>
+            <option value="newer">&lt;=</option>
+          </select>
+          <input id="days-old" type="number" min="0" max="3650" step="1" placeholder="Days" inputmode="numeric" aria-label="Days old">
+        </div>
+      </div>
+      <div class="machine" role="group" aria-label="Group">
+        <button type="button" class="btn on" data-group="directory" aria-pressed="true">By directory</button>
+        <button type="button" class="btn" data-group="flat" aria-pressed="false">Flat list</button>
+      </div>
+      <div class="machine" role="group" aria-label="Density">
+        <button type="button" class="btn on" data-density="comfortable" aria-pressed="true">Comfortable</button>
+        <button type="button" class="btn" data-density="compact" aria-pressed="false">Compact</button>
+      </div>
+      <button type="button" class="btn" id="select-mode" aria-pressed="false">Select</button>
+    </div>
+    <div class="jumps">
+      <button type="button" class="btn" id="jump-open">Open now <span class="badge" id="count-open">0</span></button>
+      <button type="button" class="btn" id="jump-recent">Recent <span class="badge" id="count-recent">0</span></button>
+      <button type="button" class="btn" id="jump-toggle" aria-expanded="true">Projects</button>
+      <button type="button" class="btn" id="expand-all">Expand all</button>
+      <button type="button" class="btn" id="collapse-all">Collapse all</button>
+    </div>
+    <div id="jump-list" class="jump-list"></div>
+    <p class="fine shortcuts">/ search | j/k cards | Enter details | x select | drag checks | a all visible | c copy resume | Esc clear</p>
+  </div>
+</header>
+<main id="app"><p class="empty" id="boot">Loading sessions...</p></main>
+<div id="bulk" class="bulk" hidden>
+  <div class="bulk-left">
+    <span id="bulk-count" class="bulk-count">0 selected</span>
+  </div>
+  <div class="bulk-center">
+    <button type="button" class="btn" id="select-visible">All visible</button>
+    <button type="button" class="btn" id="select-7">&gt;7d</button>
+    <button type="button" class="btn" id="select-old">&gt;30d</button>
+    <button type="button" class="btn" id="select-small">Small/Untitled</button>
+    <button type="button" class="btn" id="select-invert">Invert</button>
+    <button type="button" class="btn" id="clear-select">Clear</button>
+  </div>
+  <div class="bulk-right">
+    <button type="button" class="btn" id="bulk-copy">Copy resume</button>
+    <button type="button" class="btn danger" id="bulk-delete">Delete 0 selected</button>
+    <button type="button" class="btn" id="bulk-cancel" hidden>Cancel</button>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<button id="to-top" class="btn to-top" type="button">Top</button>
+<script src="/static/app.js"></script>
+
+</body>
+</html>

@@ -1,0 +1,24 @@
+[Unit]
+Description=Agent Sessions board at http://127.0.0.1:8791
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/agent-sessions
+ExecStart=/usr/bin/python3 %h/agent-sessions/server.py --port 8791 --no-open
+Environment=PATH=%h/.local/bin:%h/.grok/bin:/usr/local/bin:/usr/bin:/bin
+# Optional peer collection and home link:
+# Environment=AGENT_SESSIONS_PEER_NAME=peer-host
+# Environment=AGENT_SESSIONS_PEER_DEST=user@peer-host
+# Environment=AGENT_SESSIONS_PEER_KEY=%h/.ssh/peer_key
+# Environment=AGENT_SESSIONS_PEER_SCRIPT=~/agent-sessions/server.py
+# Environment=AGENT_SESSIONS_HOME_URL=https://example.com/
+# Environment=AGENT_SESSIONS_PORT_CHECKOUT_DIR=%h/port-checkout
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

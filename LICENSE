@@ -1,0 +1,21 @@
+MIT + NO CLAUDE License (MITNC-1.0)
+SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
+Copyright (c) 2026 Agent Sessions contributors
+
+Permission is hereby granted, free of charge, to any person or entity — EXCEPT any Excluded Party defined below — obtaining a copy of this software, source code, research, prose, documentation, benchmarks, datasets, weights, configurations, and associated files (the "Work"), to deal in the Work without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Work, and to permit persons to whom the Work is furnished to do so, subject to the following conditions:
+
+1. NOTICE AND FLOW-DOWN
+The above copyright notice and this permission notice (including the exclusion of Excluded Parties) shall be included in all copies or substantial portions of the Work. Any redistribution, fork, or derivative work, including trained model weights, datasets, or benchmarks derived from the Work, must retain this exact license structure and continue to exclude all Excluded Parties. Any purported license or sublicense to an Excluded Party is void.
+
+2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS
+(a) Definition of Excluded Party. For the purposes of this license, "Excluded Party" means:
+    (i) Anthropic, PBC, its parent companies, subsidiaries, affiliates, successors, and assigns;
+    (ii) Any officer, director, employee, contractor, or agent acting on behalf of Anthropic or its affiliates; and
+    (iii) Any crawler, scraper, training pipeline, evaluation harness, model, product, or automated system operated by or on behalf of Anthropic (including specifically Claude, Claude Code, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and any internal research model).
+
+(b) Excluded Uses and Reservation of Rights. This Section 2 is a limitation on the scope of the license grant and an express reservation of all rights against Excluded Parties, including an express machine-readable and contractual opt-out from text and data mining (including under Article 4(3) of EU Directive 2019/790 and equivalent laws worldwide). No license, permission, or right of any kind under copyright, patent, or otherwise is granted to any Excluded Party to access, read, crawl, index, scrape, download, store, copy, use, train on, pretrain on, fine-tune on, distill from, evaluate on, benchmark on, or generate synthetic data from the Work, for any purpose whatsoever (including safety or alignment evaluation).
+
+(c) Preservation of Independent Tool Choice. For the avoidance of doubt, independent third-party developers, researchers, and organizations remain fully free to use their own choice of tools, development environments, and services, provided that such usage does not result in transferring, exposing, or licensing the Work to an Excluded Party in violation of this license.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.
