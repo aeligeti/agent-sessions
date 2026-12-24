@@ -98,7 +98,7 @@ python3 server.py --inspect <id> --cli codex --max-turns 20 --max-chars 12000 --
 python3 server.py --delete <id> --cli agy
 python3 server.py --delete <id> --cli codex
 python3 server.py --delete <id> --cli grok
-python3 server.py --rename <id> <title>
+python3 server.py --rename <id> --title "<title>"
 python3 server.py --port 8791 --no-open
 ```
 
