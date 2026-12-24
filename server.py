@@ -35,6 +35,7 @@ ACTIVE = GROK_HOME / "active_sessions.json"
 THIS_HOST = os.uname().nodename
 PREFERRED_PORT = 8791
 CLIS = ("grok", "codex", "agy")
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 TERMINALS = {
     "alacritty",
@@ -238,8 +239,30 @@ def session_is_alive(sid: str) -> bool:
         try:
             pid = int(entry.get("pid") or 0)
         except (TypeError, ValueError):
-            return False
-        return bool(pid) and is_grok(pid)
+            pid = 0
+        if pid and is_grok(pid):
+            return True
+        break
+    return process_holds_session(sid)
+
+
+def process_holds_session(sid: str) -> bool:
+    """True when a live process other than this one has a file open inside the session directory."""
+    root = str(session_path(sid))
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return False
+    me = os.getpid()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == me:
+            continue
+        for dest in proc_fds(pid):
+            if dest == root or dest.startswith(prefix):
+                return True
     return False
 
 
@@ -653,6 +676,23 @@ def workspace_path(raw) -> str:
     if data.startswith("file://"):
         return unquote(urlparse(data).path)
     return data
+
+
+def header_hostname(value: str) -> str:
+    text = (value or "").strip()
+    if "://" not in text:
+        text = "//" + text
+    return (urlparse(text).hostname or "").lower()
+
+
+def post_is_loopback(headers) -> bool:
+    origin = headers.get("Origin")
+    if origin is not None and header_hostname(origin) not in LOOPBACK_HOSTS:
+        return False
+    host = headers.get("Host")
+    if host is not None and header_hostname(host) not in LOOPBACK_HOSTS:
+        return False
+    return True
 
 
 def live_sessions() -> tuple[dict[str, dict], dict[str, dict]]:
@@ -1444,6 +1484,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path in ("/api/rename", "/api/delete", "/api/delete-bulk") and not post_is_loopback(self.headers):
+            self.send_bytes(403, b'{"error": "cross-origin POST forbidden"}', "application/json")
+            return
         try:
             payload = self.read_json()
             if path == "/api/delete-bulk":
@@ -1508,7 +1551,7 @@ def main() -> None:
     parser.add_argument("--dump", action="store_true", help="print JSON and exit")
     parser.add_argument("--no-open", action="store_true", help="do not open a browser")
     parser.add_argument("--no-peer", action="store_true", help="do not query the other machine")
-    parser.add_argument("--cli", choices=CLIS, default="grok", help="tool for --rename, --delete, or --inspect")
+    parser.add_argument("--cli", choices=CLIS, default=None, help="tool for --dump, --rename, --delete, or --inspect")
     parser.add_argument("--rename", metavar="ID", help="rename a local Grok session and exit")
     parser.add_argument("--title", help="new title for --rename")
     parser.add_argument("--delete", metavar="ID", help="delete a local Grok, Codex, or Agy session and exit")
@@ -1521,9 +1564,11 @@ def main() -> None:
     parser.add_argument("--newer-than-days", type=float)
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
+    if args.inspect or args.rename or args.delete:
+        effective_cli = args.cli or "grok"
     if args.inspect:
         try:
-            result = inspect_session(args.cli, args.inspect, max_turns=args.max_turns,
+            result = inspect_session(effective_cli, args.inspect, max_turns=args.max_turns,
                                      max_chars=args.max_chars, include_peer=not args.no_peer)
         except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
             parser.error(str(exc))
@@ -1533,17 +1578,19 @@ def main() -> None:
             raise SystemExit(1)
         return
     if args.rename:
-        if args.cli != "grok":
+        if effective_cli != "grok":
             raise SystemExit("rename is only available for Grok sessions")
         rename_session(args.rename, args.title or "")
         return
     if args.delete:
-        delete_local(args.cli, args.delete)
+        delete_local(effective_cli, args.delete)
         return
     if args.dump:
         try:
             filters = dict(q=args.q, cwd=args.cwd_filter, older_than_days=args.older_than_days,
                            newer_than_days=args.newer_than_days, limit=args.limit)
+            if args.cli is not None:
+                filters["cli"] = args.cli
             filter_and_paginate({"open": [], "recent": []}, **filters)
             result = filter_and_paginate(collect_all(include_peer=not args.no_peer), **filters)
         except ValueError as exc:
