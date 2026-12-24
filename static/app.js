@@ -100,10 +100,50 @@ function keyOf(row) {
   return cliOf(row) + ":" + row.id;
 }
 
+let grokCorpusRev = "";
+let grokCorpus = new Map();
+let corpusLoading = false;
+let corpusRetryAt = 0;
+
 function matches(row, q) {
   if (!q) return true;
-  return [row.host, row.title, row.cwd, row.tty, row.terminal, row.id, row.last_turn, row.you_asked, row.recap, row.model, CLI_LABEL[cliOf(row)], cliOf(row)]
-    .join("\n").toLowerCase().includes(q);
+  const fields = [row.host, row.title, row.cwd, row.tty, row.terminal, row.id, row.last_turn, row.you_asked, row.recap, row.model, CLI_LABEL[cliOf(row)], cliOf(row)]
+    .join("\n").toLowerCase();
+  if (fields.includes(q)) return true;
+  if (cliOf(row) !== "grok") return false;
+  const body = grokCorpus.get(row.id);
+  return Boolean(body && body.includes(q));
+}
+
+async function refreshGrokCorpus(rev) {
+  if (corpusLoading || Date.now() < corpusRetryAt) return;
+  corpusLoading = true;
+  try {
+    const res = await fetch("/api/grok-corpus", { cache: "no-store" });
+    if (!res.ok) {
+      corpusRetryAt = Date.now() + 30000;
+      return;
+    }
+    const data = await res.json();
+    const next = new Map();
+    const texts = data.texts || {};
+    for (const id of Object.keys(texts)) {
+      if (texts[id]) next.set(id, String(texts[id]).toLowerCase());
+    }
+    grokCorpus = next;
+    if (data.complete !== false) {
+      grokCorpusRev = data.rev || rev;
+      corpusRetryAt = 0;
+    } else {
+      corpusRetryAt = Date.now() + 30000;
+    }
+    if (lastData && !pauseLabel()) render(lastData);
+  } catch (err) {
+    // Title and ask search still work. Try the chat index again later.
+    corpusRetryAt = Date.now() + 30000;
+  } finally {
+    corpusLoading = false;
+  }
 }
 
 function hostOf(row) {
@@ -462,7 +502,7 @@ function emptyMessage(pool, kind) {
   if (ageFilter !== "all") return "Nothing in this age.";
   if (machineFilter === "desktop") return kind === "open" ? "No desktop " + which + "session is open." : "No recent desktop " + which + "sessions.";
   if (machineFilter === "laptop") return kind === "open" ? "No laptop " + which + "session is open." : "No recent laptop " + which + "sessions.";
-  return kind === "open" ? "No " + (which || "") + "session is open." : "No recent " + (which || "titled ") + "sessions.";
+  return kind === "open" ? "No " + (which || "") + "session is open." : "No recent " + (which || "") + "sessions.";
 }
 
 function paintMeta(data) {
@@ -742,6 +782,7 @@ async function tick(force) {
     const res = await fetch("/api/sessions", { cache: "no-store" });
     const data = await res.json();
     lastData = data;
+    if (data.grok_search_rev && data.grok_search_rev !== grokCorpusRev) refreshGrokCorpus(data.grok_search_rev);
     applyHomeLink(data);
     const toast = document.getElementById("toast");
     if (toast && !toast.hidden && note) setBanner(note, false);

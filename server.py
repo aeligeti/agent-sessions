@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +63,15 @@ STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
+}
+_SEARCH_LOCK = threading.Lock()
+_SEARCH_STATE = {
+    "stamp": None,
+    "texts": {},
+    "peer_rev": "",
+    "peer_stamp": "",
+    "peer_texts": {},
+    "peer_fail_until": 0.0,
 }
 
 
@@ -177,43 +187,66 @@ def load_summaries() -> dict[str, dict]:
     return found
 
 
+_USER_ASK_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
 def last_user_message(updates: Path, limit: int = 280) -> str:
+    """Last thing the user typed in this chat.
+
+    The ask is often near the start of updates.jsonl, with tool output after it.
+    Reading only the tail misses it. The scan is cached on size and mtime so the
+    board can refresh without rereading every chat.
+    """
     try:
-        size = updates.stat().st_size
+        st = updates.stat()
     except OSError:
         return ""
+    key = str(updates)
+    cached = _USER_ASK_CACHE.get(key)
+    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    text = squash(_last_user_text(updates), limit)
+    if len(_USER_ASK_CACHE) > 500:
+        _USER_ASK_CACHE.clear()
+    _USER_ASK_CACHE[key] = (st.st_mtime_ns, st.st_size, text)
+    return text
+
+
+def _last_user_text(updates: Path) -> str:
+    chunks: list[tuple[object, str]] = []
     try:
         with updates.open("rb") as handle:
-            window = 512_000
-            if size > window:
-                handle.seek(size - window)
-                handle.readline()
-            raw = handle.read().decode("utf-8", "replace")
+            for raw in handle:
+                if b"user_message_chunk" not in raw:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                update = (obj.get("params") or {}).get("update") or {}
+                if update.get("sessionUpdate") != "user_message_chunk":
+                    continue
+                content = update.get("content") or {}
+                text = content.get("text") or ""
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                meta = content.get("_meta") or {}
+                chunks.append((meta.get("promptIndex"), text))
     except OSError:
         return ""
-    chunks: list[tuple[object, str]] = []
-    for line in raw.splitlines():
-        if "user_message_chunk" not in line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        update = (obj.get("params") or {}).get("update") or {}
-        if update.get("sessionUpdate") != "user_message_chunk":
-            continue
-        content = update.get("content") or {}
-        text = content.get("text") or ""
-        if not isinstance(text, str) or not text.strip():
-            continue
-        meta = content.get("_meta") or {}
-        chunks.append((meta.get("promptIndex"), text))
     if not chunks:
         return ""
     last_idx = chunks[-1][0]
     if last_idx is None:
-        return squash(chunks[-1][1], limit)
-    return squash("".join(text for idx, text in chunks if idx == last_idx), limit)
+        return chunks[-1][1]
+    return "".join(text for idx, text in chunks if idx == last_idx)
+
+
+def grok_you_asked(summary: dict) -> str:
+    session_dir = summary.get("_dir")
+    if not session_dir:
+        return ""
+    return last_user_message(Path(session_dir) / "updates.jsonl")
 
 
 SID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -323,15 +356,112 @@ def grok_bin() -> str:
     raise ValueError("grok is not installed on this machine")
 
 
+def _contained(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def purge_grok_leftovers(sid: str) -> None:
+    """Remove search, prompt-history, and memory files for a session already gone.
+
+    ~/.grok/logs/unified.jsonl is shared and still live, so this never rewrites it.
+    """
+    if not SID_RE.fullmatch(sid or ""):
+        raise ValueError("unknown session")
+    db = SESSIONS / "session_search.sqlite"
+    if db.is_file():
+        try:
+            con = sqlite3.connect(db, timeout=2)
+        except sqlite3.Error:
+            con = None
+        if con is not None:
+            try:
+                con.execute("DELETE FROM session_docs WHERE session_id = ?", (sid,))
+                con.commit()
+            except sqlite3.Error:
+                con.rollback()
+                raise
+            finally:
+                con.close()
+            with _SEARCH_LOCK:
+                _SEARCH_STATE["stamp"] = None
+    if SESSIONS.is_dir():
+        for history in SESSIONS.glob("*/prompt_history.jsonl"):
+            if not _contained(history, SESSIONS):
+                continue
+            _drop_prompt_history_line(history, sid)
+    memory = GROK_HOME / "memory-v2"
+    if memory.is_dir():
+        prefix = sid + "__"
+        for path in memory.rglob(prefix + "*"):
+            if not path.is_file() or not path.name.startswith(prefix):
+                continue
+            if not _contained(path, memory):
+                continue
+            path.unlink()
+    tmp_root = Path("/tmp/sessions")
+    tmp_dir = tmp_root / sid
+    if _contained(tmp_dir, tmp_root) and tmp_dir.is_dir():
+        try:
+            next(tmp_dir.iterdir())
+        except StopIteration:
+            tmp_dir.rmdir()
+        except OSError:
+            return
+
+
+def _drop_prompt_history_line(path: Path, sid: str) -> None:
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return
+    kept: list[str] = []
+    changed = False
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            kept.append(line)
+            continue
+        if isinstance(obj, dict) and obj.get("session_id") == sid:
+            changed = True
+            continue
+        kept.append(line)
+    if not changed:
+        return
+    tmp = path.with_name(path.name + ".agent-sessions-tmp")
+    try:
+        tmp.write_text(("\n".join(kept) + "\n") if kept else "")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def delete_session(sid: str) -> None:
     path = session_path(sid)
     if session_is_alive(sid):
         raise ValueError("that session is still open; quit it in its terminal first")
-    subprocess.run([grok_bin(), "sessions", "delete", sid], capture_output=True, text=True, timeout=20)
+    completed = subprocess.run(
+        [grok_bin(), "sessions", "delete", sid],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        stdin=subprocess.DEVNULL,
+    )
+    # A failed CLI delete must leave the directory. Removing it here would
+    # leave session_search.sqlite pointing at a chat that is gone.
+    if completed.returncode != 0 and path.exists():
+        err = (completed.stderr or completed.stdout or "delete failed").strip().splitlines()
+        raise ValueError(err[-1][:160] if err else "delete failed")
     if path.exists():
         shutil.rmtree(path)
     if path.exists():
         raise ValueError("could not delete that session")
+    purge_grok_leftovers(sid)
 
 
 def title_of(summary: dict) -> str:
@@ -457,11 +587,13 @@ def collect_all(*, include_peer: bool) -> dict:
     payload = collect()
     errors = [str(item) for item in (payload.pop("source_errors", []) or []) if item]
     payload = tag_host(payload, THIS_HOST)
+    remote_rev = ""
     if include_peer:
         name, remote, error = fetch_peer()
         if error:
             errors.append(error)
         elif remote is not None and name:
+            remote_rev = str(remote.get("grok_search_rev") or "")
             remote_errors = remote.get("source_errors") or []
             if isinstance(remote_errors, list):
                 errors.extend(str(item) for item in remote_errors if item)
@@ -478,6 +610,10 @@ def collect_all(*, include_peer: bool) -> dict:
     payload["home_url"] = os.environ.get("AGENT_SESSIONS_HOME_URL", "").strip()
     payload["hosts"] = hosts
     payload["peers_error"] = " · ".join(errors) or None
+    payload["grok_search_rev"] = grok_search_stamp() + ("|" + remote_rev if include_peer else "")
+    if include_peer:
+        with _SEARCH_LOCK:
+            _SEARCH_STATE["peer_rev"] = remote_rev
     return payload
 
 
@@ -678,21 +814,29 @@ def workspace_path(raw) -> str:
     return data
 
 
-def header_hostname(value: str) -> str:
+def header_hostport(value: str) -> tuple[str, int | None]:
     text = (value or "").strip()
     if "://" not in text:
         text = "//" + text
-    return (urlparse(text).hostname or "").lower()
+    parsed = urlparse(text)
+    return (parsed.hostname or "").lower(), parsed.port
 
 
-def post_is_loopback(headers) -> bool:
+def post_is_same_origin(headers) -> bool:
+    """Accept a mutation from the page that was just served, including through a reverse proxy.
+
+    A browser POST always carries Origin. That host and port must match Host, so a
+    page on another site cannot call the loopback port. A client with no Origin is
+    accepted only when it called 127.0.0.1, localhost, or ::1 directly.
+    """
+    host_name, host_port = header_hostport(headers.get("Host") or "")
     origin = headers.get("Origin")
-    if origin is not None and header_hostname(origin) not in LOOPBACK_HOSTS:
+    if origin is None:
+        return host_name in LOOPBACK_HOSTS
+    if origin.strip().lower() == "null":
         return False
-    host = headers.get("Host")
-    if host is not None and header_hostname(host) not in LOOPBACK_HOSTS:
-        return False
-    return True
+    origin_name, origin_port = header_hostport(origin)
+    return bool(origin_name) and origin_name == host_name and origin_port == host_port
 
 
 def live_sessions() -> tuple[dict[str, dict], dict[str, dict]]:
@@ -1094,10 +1238,7 @@ def collect_grok() -> tuple[list[dict], list[dict]]:
         loc = where(pid) if alive else {"tty": "", "terminal": "", "tmux": False, "zellij": False, "ssh": False}
         summary = summaries.get(sid) or {}
         base = row_from_summary(sid, summary, entry.get("cwd") or "")
-        you = ""
-        session_dir = summary.get("_dir")
-        if alive and session_dir:
-            you = last_user_message(Path(session_dir) / "updates.jsonl")
+        you = grok_you_asked(summary)
         base.update(loc)
         base.update({
             "pid": pid or None,
@@ -1111,14 +1252,12 @@ def collect_grok() -> tuple[list[dict], list[dict]]:
     for sid, summary in summaries.items():
         if sid in seen:
             continue
-        if not title_of(summary):
-            continue
         item = row_from_summary(sid, summary, "")
         item.update({
             "pid": None,
             "alive": False,
             "opened_at": summary.get("created_at") or "",
-            "you_asked": "",
+            "you_asked": grok_you_asked(summary),
             "tty": "",
             "terminal": "",
             "tmux": False,
@@ -1172,6 +1311,127 @@ def parse_iso(value) -> datetime | None:
         return None
 
 
+SEARCH_FIELDS = ("title", "cwd", "you_asked", "last_turn", "recap", "model", "id", "host", "cli")
+
+
+def grok_search_stamp() -> str:
+    db = SESSIONS / "session_search.sqlite"
+    try:
+        st = db.stat()
+    except OSError:
+        return "0"
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def _open_search_db(db: Path) -> sqlite3.Connection | None:
+    try:
+        return sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        try:
+            con = sqlite3.connect(db, timeout=2)
+            con.execute("PRAGMA query_only=ON")
+            return con
+        except sqlite3.Error:
+            return None
+
+
+def grok_search_texts() -> dict[str, str]:
+    stamp = grok_search_stamp()
+    with _SEARCH_LOCK:
+        if _SEARCH_STATE["stamp"] == stamp:
+            return _SEARCH_STATE["texts"]
+    texts: dict[str, str] = {}
+    db = SESSIONS / "session_search.sqlite"
+    if db.is_file():
+        con = _open_search_db(db)
+        if con is not None:
+            try:
+                for sid, content in con.execute("SELECT session_id, content FROM session_docs"):
+                    if isinstance(sid, str) and isinstance(content, str) and content:
+                        texts[sid] = content
+            except sqlite3.Error:
+                texts = {}
+            finally:
+                con.close()
+    with _SEARCH_LOCK:
+        _SEARCH_STATE["stamp"] = stamp
+        _SEARCH_STATE["texts"] = texts
+        return texts
+
+
+def fetch_peer_corpus() -> tuple[dict[str, str], bool]:
+    peer = peer_ssh()
+    if peer is None:
+        return {}, False
+    _name, ssh = peer
+    try:
+        completed = subprocess.run(
+            [*ssh, remote_script_cmd(["--grok-corpus"])],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}, False
+    if completed.returncode != 0:
+        return {}, False
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return {}, False
+    raw = payload.get("texts") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return {}, False
+    texts = {sid: text for sid, text in raw.items() if isinstance(sid, str) and isinstance(text, str) and text}
+    return texts, True
+
+
+def peer_corpus_texts() -> tuple[dict[str, str], bool]:
+    with _SEARCH_LOCK:
+        rev = _SEARCH_STATE["peer_rev"]
+        if not rev:
+            return {}, True
+        if _SEARCH_STATE["peer_stamp"] == rev:
+            return dict(_SEARCH_STATE["peer_texts"]), True
+        if time.time() < _SEARCH_STATE["peer_fail_until"]:
+            return dict(_SEARCH_STATE["peer_texts"]), False
+    texts, ok = fetch_peer_corpus()
+    with _SEARCH_LOCK:
+        if ok and _SEARCH_STATE["peer_rev"] == rev:
+            _SEARCH_STATE["peer_stamp"] = rev
+            _SEARCH_STATE["peer_texts"] = texts
+            _SEARCH_STATE["peer_fail_until"] = 0.0
+            return dict(texts), True
+        if not ok:
+            _SEARCH_STATE["peer_fail_until"] = time.time() + 30
+        return dict(_SEARCH_STATE["peer_texts"]), False
+
+
+def grok_corpus_payload() -> dict:
+    texts = dict(grok_search_texts())
+    with _SEARCH_LOCK:
+        peer_rev = _SEARCH_STATE["peer_rev"]
+    complete = True
+    if peer_rev:
+        peer_texts, complete = peer_corpus_texts()
+        texts.update(peer_texts)
+    return {"rev": grok_search_stamp() + "|" + peer_rev, "texts": texts, "complete": complete}
+
+
+def deletable_index(snapshot) -> dict:
+    """Closed chats, including a Grok row still listed as open after its process exited."""
+    found = {}
+    rows = list(snapshot.get("open") or []) + list(snapshot.get("recent") or [])
+    for row in rows:
+        if not isinstance(row, dict) or row.get("alive"):
+            continue
+        key = (row.get("cli") or "grok", row.get("id"), row.get("host") or THIS_HOST)
+        if not SID_RE.fullmatch(str(key[1] or "")):
+            continue
+        found[key] = row
+    return found
+
+
 def filter_and_paginate(payload, *, cli=None, host="", machine="", q="", cwd="",
                         older_than_days=None, newer_than_days=None, kind="all", limit=None, offset=0):
     clis = cli.split(",") if isinstance(cli, str) and cli else (cli or [])
@@ -1193,6 +1453,15 @@ def filter_and_paginate(payload, *, cli=None, host="", machine="", q="", cwd="",
     now = datetime.now(timezone.utc)
     peer = peer_ssh()
     peer_name = peer[0] if peer else None
+    needle = str(q or "")
+    local_texts: dict[str, str] = {}
+    peer_texts: dict[str, str] = {}
+    if needle:
+        listed = [row for key in ("open", "recent") for row in payload.get(key, []) if isinstance(row, dict)]
+        if any(row.get("cli") == "grok" for row in listed):
+            local_texts = grok_search_texts()
+            if any(row.get("cli") == "grok" and str(row.get("host") or THIS_HOST) != THIS_HOST for row in listed):
+                peer_texts, _fresh = peer_corpus_texts()
     def matches(row):
         hostname = str(row.get("host") or "")
         if clis and row.get("cli") not in clis:
@@ -1205,9 +1474,15 @@ def filter_and_paginate(payload, *, cli=None, host="", machine="", q="", cwd="",
             return False
         if str(cwd).lower() not in str(row.get("cwd") or "").lower():
             return False
-        if q and not any(str(q).lower() in str(row.get(key) or "").lower() for key in
-                         ("title", "cwd", "you_asked", "last_turn", "recap", "model", "id", "host", "cli")):
-            return False
+        if needle:
+            hay = "\n".join(str(row.get(key) or "") for key in SEARCH_FIELDS)
+            extra = ""
+            if row.get("cli") == "grok":
+                sid = str(row.get("id") or "")
+                pool = local_texts if str(row.get("host") or THIS_HOST) == THIS_HOST else peer_texts
+                extra = pool.get(sid, "")
+            if needle.lower() not in hay.lower() and needle.lower() not in extra.lower():
+                return False
         if older_than_days is not None or newer_than_days is not None:
             stamp = parse_iso(row.get("updated_at")) or parse_iso(row.get("opened_at"))
             if stamp is None:
@@ -1365,14 +1640,14 @@ def bulk_request(payload):
     snapshot = collect_all(include_peer=True)
     def identity(row):
         return (row.get("cli") or "grok", row.get("id"), row.get("host") or THIS_HOST)
-    opened = {identity(row) for row in snapshot["open"]}
-    closed = {identity(row): row for row in snapshot["recent"] if not row.get("alive") and identity(row) not in opened}
+    closed = deletable_index(snapshot)
     if filters is not None:
         if not isinstance(filters, dict) or not any(key in FILTER_KEYS and key not in ("kind", "limit", "offset") and value not in (None, "", []) for key, value in filters.items()):
             raise ValueError("filter requires at least one selection criterion")
         if any(key not in FILTER_KEYS for key in filters):
             raise ValueError("unknown filter")
-        selected = filter_and_paginate(snapshot, **{**filters, "kind": "recent"})["recent"]
+        view = filter_and_paginate(snapshot, **{**filters, "kind": "all"})
+        selected = [row for row in view["open"] + view["recent"] if not row.get("alive")]
         items = [dict(id=row["id"], cli=row.get("cli", "grok"), host=row.get("host", THIS_HOST)) for row in selected if identity(row) in closed]
     else:
         items = payload.get("items") or []
@@ -1402,15 +1677,16 @@ def api_schema():
         "local_host": THIS_HOST,
         "home_url": os.environ.get("AGENT_SESSIONS_HOME_URL", "").strip(),
         "endpoints": {
-            "GET /api/sessions": {"params": {"cli": "comma-separated grok,codex,agy", "host": "hostname", "machine": "desktop (local host)|laptop (configured peer or hostname containing laptop)|both", "q": "case-insensitive substring across session fields", "cwd": "case-insensitive substring", "older_than_days": "non-negative finite float; minimum age", "newer_than_days": "non-negative finite float; maximum age", "kind": "open|recent|all; default all", "limit": "non-negative integer; per list", "offset": "non-negative integer; default 0; per list", "no_peer": "1|true|yes; default false"},
-                                  "returns": "open, recent, hosts, local_host, home_url, peers_error, total_open, total_recent (before pagination)"},
+            "GET /api/sessions": {"params": {"cli": "comma-separated grok,codex,agy", "host": "hostname", "machine": "desktop (local host)|laptop (configured peer or hostname containing laptop)|both", "q": "case-insensitive substring across session fields and the Grok search index", "cwd": "case-insensitive substring", "older_than_days": "non-negative finite float; minimum age", "newer_than_days": "non-negative finite float; maximum age", "kind": "open|recent|all; default all", "limit": "non-negative integer; per list", "offset": "non-negative integer; default 0; per list", "no_peer": "1|true|yes; default false"},
+                                  "returns": "open, recent, hosts, local_host, home_url, peers_error, grok_search_rev, total_open, total_recent (before pagination)"},
+            "GET /api/grok-corpus": {"returns": "rev, texts (session id to indexed chat text), complete"},
             "GET /api/sessions/<cli>/<id>": {"params": {"max_turns": "1..200; default 40", "max_chars": "positive integer; default 1200", "host": "hostname", "no_peer": "boolean"}, "returns": "session, turns [{role,text}], total_turns, truncated; 404 if missing"},
             "GET /api/schema": {},
             "POST /api/delete": {"body": {"id": "UUID", "cli": "grok|codex|agy; default grok", "host": "default local", "refresh": "boolean; default true"}},
             "POST /api/rename": {"body": {"id": "UUID", "title": "1..80 characters", "cli": "grok", "host": "default local", "refresh": "boolean; default true"}},
             "POST /api/delete-bulk": {"body": {"items": "[{id,cli,host}]", "filter": "session filters; closed recent only; requires criterion", "dryRun/dry_run": "boolean; validates without deleting", "refresh": "boolean; default true"}},
         },
-        "cli_flags": ["--port", "--dump", "--no-open", "--no-peer", "--cli", "--rename", "--title", "--delete", "--inspect", "--q", "--cwd-filter", "--older-than-days", "--newer-than-days", "--limit", "--max-turns", "--max-chars"],
+        "cli_flags": ["--port", "--dump", "--no-open", "--no-peer", "--cli", "--rename", "--title", "--delete", "--inspect", "--q", "--cwd-filter", "--older-than-days", "--newer-than-days", "--limit", "--max-turns", "--max-chars", "--grok-corpus"],
     }
 
 
@@ -1441,10 +1717,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
-        if path == "/api/schema" or path == "/api/sessions" or path.startswith("/api/sessions/"):
+        if path == "/api/schema" or path == "/api/grok-corpus" or path == "/api/sessions" or path.startswith("/api/sessions/"):
             try:
                 qs = parse_qs(parsed.query)
-                if path == "/api/schema":
+                if path == "/api/grok-corpus":
+                    body = grok_corpus_payload()
+                elif path == "/api/schema":
                     body = api_schema()
                 elif path == "/api/sessions":
                     include_peer, filters = parse_session_filters(qs)
@@ -1484,7 +1762,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        if path in ("/api/rename", "/api/delete", "/api/delete-bulk") and not post_is_loopback(self.headers):
+        if path in ("/api/rename", "/api/delete", "/api/delete-bulk") and not post_is_same_origin(self.headers):
             self.send_bytes(403, b'{"error": "cross-origin POST forbidden"}', "application/json")
             return
         try:
@@ -1563,7 +1841,12 @@ def main() -> None:
     parser.add_argument("--older-than-days", type=float)
     parser.add_argument("--newer-than-days", type=float)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--grok-corpus", action="store_true", help="print the local Grok search corpus as JSON and exit")
     args = parser.parse_args()
+    if args.grok_corpus:
+        json.dump({"rev": grok_search_stamp(), "texts": grok_search_texts()}, sys.stdout)
+        sys.stdout.write("\n")
+        return
     if args.inspect or args.rename or args.delete:
         effective_cli = args.cli or "grok"
     if args.inspect:

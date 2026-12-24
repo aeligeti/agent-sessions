@@ -35,7 +35,7 @@ remain visible through `peers_error`.
 | `cli=grok,codex,agy` | Include selected comma-separated tools. |
 | `host=<hostname>` | Filter by owning host. |
 | `machine=desktop\|laptop\|both` | `desktop` matches `local_host`; `laptop` matches the configured peer name or a hostname containing `laptop`; `both` includes both. These names are compatibility labels. |
-| `q=<substring>` | Case-insensitive search across `title`, `cwd`, `you_asked`, `last_turn`, `recap`, `model`, `id`, `host`, and `cli`. |
+| `q=<substring>` | Case-insensitive search across `title`, `cwd`, `you_asked`, `last_turn`, `recap`, `model`, `id`, `host`, `cli`, and the Grok search index (`session_docs.content`). |
 | `cwd=<substring>` | Case-insensitive working-directory filter. |
 | `older_than_days=<float>` | Inclusive minimum age in days. |
 | `newer_than_days=<float>` | Inclusive maximum age in days. |
@@ -52,6 +52,11 @@ Totals count matching rows before pagination. `hosts` reflects returned rows;
 Example: `/api/sessions?no_peer=true&cli=codex&q=project&kind=recent&limit=10&offset=0`.
 
 ### Inspect a transcript
+
+`GET /api/grok-corpus` returns `{rev, texts, complete}`. `texts` maps a Grok
+session id to indexed chat text. The board fetches it when `grok_search_rev`
+on `GET /api/sessions` changes, so the search box can see chat text without
+putting that text on every refresh. Untitled Grok sessions are listed.
 
 `GET /api/sessions/<cli>/<id>` returns a normalized transcript for `grok`,
 `codex`, or `agy`. `max_turns` and `max_chars` bound output. `no_peer=true`
@@ -78,8 +83,10 @@ preview a filter-driven deletion:
 Both `dryRun` and `dry_run` request a preview without deleting anything.
 The preview response and discovery contract use `would_delete_count`.
 Review the preview before submitting with dry run disabled. Bulk operations
-continue after individual failures; inspect per-item results. Live/open
-sessions are never eligible for deletion, including through filters or peers.
+continue after individual failures; inspect per-item results. A session whose
+process is still running is never eligible for deletion, including through
+filters or peers. A row that remains under Open only because the process has
+already exited may be deleted.
 
 All three mutation endpoints accept `refresh: false` to skip refreshed board
 collection. Omitting it preserves normal refresh behavior. Fetch
@@ -110,10 +117,11 @@ selects the listener port; `--no-open` suppresses automatic browser opening.
 
 ## Safety and UI invariants
 
-- Never delete live/open sessions, including through bulk filters or peer calls.
+- Never delete a session whose process is still running, including through bulk filters or peer calls. A Grok row still listed as open after that process has exited may be deleted.
+- Grok delete requires `grok sessions delete` to succeed while the directory remains. It then drops the search-index row, matching `prompt_history.jsonl` lines, and `memory-v2` files named `<id>__*`. Do not rewrite `~/.grok/logs/unified.jsonl`.
 - Validate session IDs with `SID_RE`. Use `resolve()` containment checks for
   static assets and Grok/Agy paths; reject traversal and symlink escapes.
-- Bind only to `127.0.0.1`.
+- Bind only to `127.0.0.1`. Mutation POSTs must use the same host and port that served the page, including a reverse proxy in front of loopback. Reject a browser `Origin` for any other site.
 - Keep `static/*` at 0 `999px` occurrences and 0 non-ASCII bytes.
 - Keep API additions backward-compatible. Preserve local-only defaults and
   keep credentials and machine-specific configuration outside the repository.
@@ -126,6 +134,7 @@ From the repository root:
 ```sh
 python3 -m py_compile server.py
 node --check static/app.js
+python3 test_grok_search.py
 python3 - <<'PY'
 from pathlib import Path
 files = [p for p in Path('static').rglob('*') if p.is_file()]

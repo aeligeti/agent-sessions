@@ -70,7 +70,7 @@ The browser remembers the selection, which can also be shared with
 Search, sorting, grouping, age, custom days-old, and density settings are saved
 in the browser and URL:
 
-- `q`: search place, title, tool, or ask.
+- `q`: search place, title, tool, ask, or Grok chat text.
 - `sort`: `newest` (default), `oldest`, `messages`, or `title`.
 - `group`: `directory` (default) or `flat`.
 - `age`: `all` (default), `today`, `7d`, `30d`, or `old` (older than 30 days).
@@ -119,6 +119,11 @@ python3 server.py --rename <id> --title "<title>"
 ```
 
 Agy deletion invokes `agy conversations clean --yes <id>`. Rename is Grok-only.
+Grok delete runs `grok sessions delete`. If that command fails and the session
+directory is still there, the board leaves the session in place. After the
+directory is gone, the board also removes that session's search-index row, its
+lines in `prompt_history.jsonl`, and memory files whose names start with
+`<id>__`. It does not rewrite `~/.grok/logs/unified.jsonl`.
 
 ## Agent API and CLI
 
