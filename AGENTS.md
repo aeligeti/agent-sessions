@@ -74,7 +74,10 @@ Use the schema for the normalized response fields and supported bounds.
 
 `POST /api/delete` takes a session `id`, `cli`, and owning `host` when routing
 to another machine. It deletes only closed sessions. Agy deletion invokes
-`agy conversations clean --yes <id>` on the owning host.
+`agy conversations clean --yes <id>` on the owning host. When that CLI reports
+the conversation is already gone, Agy delete still purges the leftover
+`conversation_summaries` row so ghost board entries clear. Listing skips Agy
+summary rows that have no `conversations/<id>.db` file and are not live.
 
 `POST /api/rename` takes a Grok session `id`, new `title`, and owning `host`
 when needed. Rename is Grok-only.
@@ -126,6 +129,7 @@ selects the listener port; `--no-open` suppresses automatic browser opening.
 
 - Never delete a session whose process is still running, including through bulk filters or peer calls. A Grok row still listed as open after that process has exited may be deleted.
 - Grok delete requires `grok sessions delete` to succeed while the directory remains. It then drops the search-index row, matching `prompt_history.jsonl` lines, and `memory-v2` files named `<id>__*`. Do not rewrite `~/.grok/logs/unified.jsonl`.
+- Agy listing ignores `conversation_summaries` rows without a matching `conversations/<id>.db` unless the process is live. Agy delete purges that summary row after a successful clean, and also when the CLI reports the conversation is not found.
 - Validate session IDs with `SID_RE`. Use `resolve()` containment checks for
   static assets and Grok/Agy paths; reject traversal and symlink escapes.
 - Bind only to `127.0.0.1`. Mutation POSTs must use the same host and port that served the page, including a reverse proxy in front of loopback. Reject a browser `Origin` for any other site.

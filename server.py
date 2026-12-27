@@ -1020,6 +1020,40 @@ def agy_bin() -> str:
     raise ValueError("agy is not installed on this machine")
 
 
+def agy_conversation_path(sid: str) -> Path:
+    return AGY_HOME / "conversations" / f"{sid}.db"
+
+
+def agy_conversation_exists(sid: str) -> bool:
+    path = agy_conversation_path(sid)
+    return path.is_file() and _contained(path, AGY_HOME / "conversations")
+
+
+def purge_agy_leftovers(sid: str) -> None:
+    """Drop a stale conversation_summaries row when the conversation file is gone."""
+    if not SID_RE.fullmatch(sid or ""):
+        raise ValueError("unknown session")
+    db = AGY_HOME / "conversation_summaries.db"
+    if not db.is_file():
+        return
+    try:
+        con = sqlite3.connect(db, timeout=2)
+    except sqlite3.Error:
+        return
+    try:
+        con.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (sid,))
+        try:
+            con.execute("DELETE FROM conversations_fts WHERE conversation_id = ?", (sid,))
+        except sqlite3.Error:
+            pass
+        con.commit()
+    except sqlite3.Error:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
 def delete_agy(sid: str) -> None:
     if not SID_RE.fullmatch(sid or ""):
         raise ValueError("unknown session")
@@ -1035,7 +1069,14 @@ def delete_agy(sid: str) -> None:
     )
     if completed.returncode != 0:
         err = (completed.stderr or completed.stdout or "delete failed").strip().splitlines()
-        raise ValueError(err[-1][:160] if err else "delete failed")
+        msg = err[-1][:160] if err else "delete failed"
+        # Ghost summary rows outlive deleted conversation files. Treat "not found"
+        # as success after purging the leftover index entry so the board clears.
+        if "not found" in msg.lower():
+            purge_agy_leftovers(sid)
+            return
+        raise ValueError(msg)
+    purge_agy_leftovers(sid)
 
 
 def delete_local(cli: str, sid: str) -> None:
@@ -1255,6 +1296,9 @@ def collect_agy(live: dict[str, dict]) -> tuple[list[dict], list[dict]]:
         seen.add(sid.lower())
         title = (row["title"] or "").strip() or squash(row["preview"] or "", 80)
         info = live.get(sid.lower())
+        # Skip ghost summary rows whose conversation file is gone (unless live).
+        if not info and not agy_conversation_exists(sid):
+            continue
         if not title and not info:
             continue
         preview = squash(row["preview"] or "", 280)

@@ -254,5 +254,67 @@ class ConsolidateConfigTest(unittest.TestCase):
         self.assertNotIn("group", payload["open"][0])
 
 
+class AgyGhostSummaryTest(unittest.TestCase):
+    """Ghost conversation_summaries rows without a conversations/<id>.db file."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="agent-sessions-agy-test-"))
+        self.home = self.tmp / "agy"
+        (self.home / "conversations").mkdir(parents=True)
+        self.db = self.home / "conversation_summaries.db"
+        con = sqlite3.connect(self.db)
+        con.execute(
+            """
+            CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT,
+                preview TEXT,
+                step_count INTEGER,
+                last_modified_time TEXT,
+                workspace_uris TEXT,
+                killed INTEGER,
+                nesting_depth INTEGER,
+                parent_conversation_id TEXT
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO conversation_summaries VALUES
+            (?, 'Ghost Title', 'ghost preview', 3, '2026-01-01 00:00:00+00:00',
+             '["file:///tmp/work"]', 0, 0, ''),
+            (?, 'Real Title', 'real preview', 5, '2026-01-02 00:00:00+00:00',
+             '["file:///tmp/work"]', 0, 0, '')
+            """,
+            (SID, OTHER),
+        )
+        con.commit()
+        con.close()
+        (self.home / "conversations" / f"{OTHER}.db").write_bytes(b"")
+        self._agy_home = server.AGY_HOME
+        server.AGY_HOME = self.home
+
+    def tearDown(self) -> None:
+        server.AGY_HOME = self._agy_home
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_collect_skips_ghost_summaries(self) -> None:
+        open_rows, recent = server.collect_agy({})
+        self.assertEqual(open_rows, [])
+        self.assertEqual([row["id"] for row in recent], [OTHER])
+
+    def test_not_found_delete_purges_ghost_summary(self) -> None:
+        fake = self.tmp / "agy-fake"
+        fake.write_text("#!/bin/sh\necho 'Error: conversation not found' >&2\nexit 1\n")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        with mock.patch.object(server, "agy_bin", return_value=str(fake)):
+            with mock.patch.object(server, "live_sessions", return_value=({}, {})):
+                server.delete_agy(SID)
+        con = sqlite3.connect(self.db)
+        left = {row[0] for row in con.execute("SELECT conversation_id FROM conversation_summaries")}
+        con.close()
+        self.assertEqual(left, {OTHER})
+
+
 if __name__ == "__main__":
     unittest.main()
