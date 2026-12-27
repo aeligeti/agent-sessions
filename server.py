@@ -12,6 +12,7 @@ environment variables. Runs locally by default and binds to 127.0.0.1 only.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import os
@@ -537,6 +538,96 @@ def peer_ssh() -> tuple[str, list[str]] | None:
     return name, [*ssh, dest]
 
 
+def config_path() -> Path:
+    override = os.environ.get("AGENT_SESSIONS_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".config" / "agent-sessions" / "config.json"
+
+
+def consolidate_label(pattern: str) -> str:
+    literal = pattern
+    for mark in "*?[":
+        literal = literal.split(mark, 1)[0]
+    return literal.rstrip("/") or pattern
+
+
+def parse_consolidate(data: object) -> list[tuple[str, str]]:
+    if not isinstance(data, dict) or "consolidate" not in data:
+        return []
+    raw = data.get("consolidate")
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise ValueError("consolidate must be a list of path globs")
+    rules: list[tuple[str, str]] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValueError("consolidate entries must be strings")
+        pattern = " ".join(item.split())
+        if not pattern or len(pattern) > 240:
+            raise ValueError("consolidate pattern is empty or too long")
+        label = consolidate_label(pattern)
+        if not label.startswith("/") or len(label) < 2:
+            raise ValueError("consolidate pattern needs an absolute prefix")
+        rules.append((pattern, label))
+    return rules
+
+
+def load_consolidate_rules() -> tuple[list[tuple[str, str]], str]:
+    path = config_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], ""
+    except OSError as exc:
+        return [], f"Config: {exc.strerror or 'unreadable'}"
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return [], "Config: invalid JSON"
+    try:
+        return parse_consolidate(data), ""
+    except ValueError as exc:
+        return [], f"Config: {exc}"
+
+
+def rule_matches(cwd: str, pattern: str) -> bool:
+    if not cwd or cwd == ".":
+        return False
+    path = os.path.normpath(cwd)
+    if any(mark in pattern for mark in "*?["):
+        return fnmatch.fnmatchcase(path, pattern)
+    root = os.path.normpath(pattern)
+    if root in ("", "."):
+        return False
+    return path == root or path.startswith(root + os.sep)
+
+
+def apply_consolidate(payload: dict) -> str:
+    """Group matching working directories. cwd and resume stay on the real path."""
+    rules, error = load_consolidate_rules()
+    if not rules:
+        return error
+    for key in ("open", "recent"):
+        for row in payload.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            label = ""
+            cwd = str(row.get("cwd") or "")
+            for pattern, name in rules:
+                if rule_matches(cwd, pattern):
+                    label = name
+                    break
+            if label:
+                row["group"] = label
+            else:
+                row.pop("group", None)
+    return error
+
+
 def peer_script() -> str:
     return os.environ.get("AGENT_SESSIONS_PEER_SCRIPT", "~/agent-sessions/server.py")
 
@@ -609,6 +700,9 @@ def collect_all(*, include_peer: bool) -> dict:
     payload["local_host"] = THIS_HOST
     payload["home_url"] = os.environ.get("AGENT_SESSIONS_HOME_URL", "").strip()
     payload["hosts"] = hosts
+    config_error = apply_consolidate(payload)
+    if config_error:
+        errors.append(config_error)
     payload["peers_error"] = " · ".join(errors) or None
     payload["grok_search_rev"] = grok_search_stamp() + ("|" + remote_rev if include_peer else "")
     if include_peer:
@@ -1678,7 +1772,7 @@ def api_schema():
         "home_url": os.environ.get("AGENT_SESSIONS_HOME_URL", "").strip(),
         "endpoints": {
             "GET /api/sessions": {"params": {"cli": "comma-separated grok,codex,agy", "host": "hostname", "machine": "desktop (local host)|laptop (configured peer or hostname containing laptop)|both", "q": "case-insensitive substring across session fields and the Grok search index", "cwd": "case-insensitive substring", "older_than_days": "non-negative finite float; minimum age", "newer_than_days": "non-negative finite float; maximum age", "kind": "open|recent|all; default all", "limit": "non-negative integer; per list", "offset": "non-negative integer; default 0; per list", "no_peer": "1|true|yes; default false"},
-                                  "returns": "open, recent, hosts, local_host, home_url, peers_error, grok_search_rev, total_open, total_recent (before pagination)"},
+                                  "returns": "open, recent, hosts, local_host, home_url, peers_error, grok_search_rev, total_open, total_recent (before pagination). A row may include group when a local consolidate rule matches; cwd and resume stay unchanged"},
             "GET /api/grok-corpus": {"returns": "rev, texts (session id to indexed chat text), complete"},
             "GET /api/sessions/<cli>/<id>": {"params": {"max_turns": "1..200; default 40", "max_chars": "positive integer; default 1200", "host": "hostname", "no_peer": "boolean"}, "returns": "session, turns [{role,text}], total_turns, truncated; 404 if missing"},
             "GET /api/schema": {},
@@ -1687,6 +1781,7 @@ def api_schema():
             "POST /api/delete-bulk": {"body": {"items": "[{id,cli,host}]", "filter": "session filters; closed recent only; requires criterion", "dryRun/dry_run": "boolean; validates without deleting", "refresh": "boolean; default true"}},
         },
         "cli_flags": ["--port", "--dump", "--no-open", "--no-peer", "--cli", "--rename", "--title", "--delete", "--inspect", "--q", "--cwd-filter", "--older-than-days", "--newer-than-days", "--limit", "--max-turns", "--max-chars", "--grok-corpus"],
+        "config": {"path": "~/.config/agent-sessions/config.json", "override": "AGENT_SESSIONS_CONFIG", "consolidate": "list of absolute directory prefixes or globs. Matching sessions share one directory group named from the literal prefix"},
     }
 
 

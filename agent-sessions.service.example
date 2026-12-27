@@ -14,6 +14,8 @@ Environment=PATH=%h/.local/bin:%h/.grok/bin:/usr/local/bin:/usr/bin:/bin
 # Environment=AGENT_SESSIONS_PEER_KEY=%h/.ssh/peer_key
 # Environment=AGENT_SESSIONS_PEER_SCRIPT=~/agent-sessions/server.py
 # Environment=AGENT_SESSIONS_HOME_URL=https://example.com/
+# Optional local config (default ~/.config/agent-sessions/config.json):
+# Environment=AGENT_SESSIONS_CONFIG=%h/.config/agent-sessions/config.json
 # Environment=AGENT_SESSIONS_PORT_CHECKOUT_DIR=%h/port-checkout
 Restart=on-failure
 RestartSec=3

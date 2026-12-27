@@ -46,6 +46,7 @@ const GROUPS = ["directory", "flat"];
 const AGES = ["all", "today", "7d", "30d", "old"];
 const selected = new Set();
 const collapsedGroups = new Set();
+const seededGroups = new Set();
 let sortMode = "newest";
 let groupMode = "directory";
 let ageFilter = "all";
@@ -107,7 +108,7 @@ let corpusRetryAt = 0;
 
 function matches(row, q) {
   if (!q) return true;
-  const fields = [row.host, row.title, row.cwd, row.tty, row.terminal, row.id, row.last_turn, row.you_asked, row.recap, row.model, CLI_LABEL[cliOf(row)], cliOf(row)]
+  const fields = [row.host, row.title, row.cwd, row.group, row.tty, row.terminal, row.id, row.last_turn, row.you_asked, row.recap, row.model, CLI_LABEL[cliOf(row)], cliOf(row)]
     .join("\n").toLowerCase();
   if (fields.includes(q)) return true;
   if (cliOf(row) !== "grok") return false;
@@ -329,6 +330,7 @@ function card(row, isOpen) {
   top.append(place, el("time", null, when));
   head.append(top);
   if (isOpen && row.cwd) head.append(el("div", "cwd", hostOf(row) + " | " + row.cwd));
+  else if (row.group && row.cwd) head.append(el("div", "cwd", row.cwd));
   if (isOpen) head.append(el("div", "title", row.title || "Untitled session"));
   head.addEventListener("click", (event) => {
     if (swallowClick) {
@@ -476,8 +478,23 @@ function currentQuery() {
   return document.getElementById("q").value.trim().toLowerCase();
 }
 
+function groupPath(row) {
+  return row.group || row.cwd || "(unknown directory)";
+}
+
 function groupKey(row) {
-  return hostOf(row) + " | " + (row.cwd || "(unknown directory)");
+  return hostOf(row) + " | " + groupPath(row);
+}
+
+function seedConsolidated(section, rows) {
+  if (section !== "recent") return;
+  for (const row of rows) {
+    if (!row.group) continue;
+    const id = collapseId(section, groupKey(row));
+    if (seededGroups.has(id)) continue;
+    seededGroups.add(id);
+    collapsedGroups.add(id);
+  }
 }
 
 function collapseId(section, key) {
@@ -662,6 +679,7 @@ function render(data) {
   const recentRows = sortRows(recentPool.filter((row) => matches(row, q)));
   const shownCount = recentWindow(recentRows.length);
   const shown = recentRows.slice(0, shownCount);
+  seedConsolidated("recent", recentRows);
   const recentSec = el("section");
   recentSec.id = "recent";
   recentSec.append(el("h2", null, "Recent | " + recentRows.length));

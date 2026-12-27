@@ -40,6 +40,23 @@ unless `AGENT_SESSIONS_PEER_DEST` is configured.
 | `GROK_HOME` | Override the Grok session-store directory. |
 | `CODEX_HOME` | Override the Codex session-store directory. |
 | `AGY_HOME` | Override the Agy session-store directory. |
+| `AGENT_SESSIONS_CONFIG` | Override the local config file path. |
+
+Machine-specific options stay out of the repository. The default file is
+`~/.config/agent-sessions/config.json`. A missing file changes nothing.
+
+`consolidate` is a list of absolute directory prefixes or globs. Matching
+sessions remain separate cards. Their real working directory and resume
+command stay intact, and they share one directory group. The group name is
+the pattern up to the first glob character, without a trailing slash. Recent
+consolidated groups start collapsed so a crowd of worktrees does not push
+other projects down the board.
+
+```json
+{
+  "consolidate": ["/tmp/team-swarm*"]
+}
+```
 
 The peer needs Python 3, a copy of `server.py`, and access to its own session
 stores. Configure SSH access separately; private keys and credentials do not

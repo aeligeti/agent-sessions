@@ -205,5 +205,54 @@ class GrokSearchDeleteTest(unittest.TestCase):
         self.assertTrue(self.session.is_dir())
 
 
+class ConsolidateConfigTest(unittest.TestCase):
+    def test_rules_group_swarm_worktrees_and_keep_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"consolidate": ["/tmp/team-swarm*", "/tmp/other"]}))
+            with mock.patch.dict(os.environ, {"AGENT_SESSIONS_CONFIG": str(path)}):
+                payload = {
+                    "open": [{
+                        "cwd": "/tmp/team-swarm-wt/abc/task",
+                        "resume": "cd /tmp/team-swarm-wt/abc/task && codex resume 'abc'",
+                    }],
+                    "recent": [
+                        {"cwd": "/tmp/other/leaf", "resume": "cd /tmp/other/leaf && grok --resume 'x'"},
+                        {"cwd": "/tmp/other", "resume": "grok"},
+                        {"cwd": "/home/ae/proj", "resume": "cd /home/ae/proj && grok --resume 'y'", "group": "stale"},
+                        {"cwd": "/tmp/team-swarm", "resume": "grok"},
+                    ],
+                }
+                self.assertEqual(server.apply_consolidate(payload), "")
+        swarm = payload["open"][0]
+        self.assertEqual(swarm["group"], "/tmp/team-swarm")
+        self.assertEqual(swarm["cwd"], "/tmp/team-swarm-wt/abc/task")
+        self.assertIn("/tmp/team-swarm-wt/abc/task", swarm["resume"])
+        self.assertEqual(payload["recent"][0]["group"], "/tmp/other")
+        self.assertEqual(payload["recent"][1]["group"], "/tmp/other")
+        self.assertNotIn("group", payload["recent"][2])
+        self.assertEqual(payload["recent"][2]["cwd"], "/home/ae/proj")
+        self.assertEqual(payload["recent"][3]["group"], "/tmp/team-swarm")
+
+    def test_missing_file_is_a_no_op(self) -> None:
+        missing = "/tmp/agent-sessions-config-missing.json"
+        payload = {"open": [{"cwd": "/tmp/team-swarm-wt/a", "group": "keep"}], "recent": []}
+        with mock.patch.dict(os.environ, {"AGENT_SESSIONS_CONFIG": missing}):
+            self.assertEqual(server.apply_consolidate(payload), "")
+        self.assertEqual(payload["open"][0]["group"], "keep")
+
+    def test_invalid_config_reports_and_skips_grouping(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text("{")
+            payload = {"open": [{"cwd": "/tmp/team-swarm-wt/a"}], "recent": []}
+            with mock.patch.dict(os.environ, {"AGENT_SESSIONS_CONFIG": str(path)}):
+                self.assertEqual(server.apply_consolidate(payload), "Config: invalid JSON")
+            path.write_text(json.dumps({"consolidate": ["*"]}))
+            with mock.patch.dict(os.environ, {"AGENT_SESSIONS_CONFIG": str(path)}):
+                self.assertIn("absolute prefix", server.apply_consolidate(payload))
+        self.assertNotIn("group", payload["open"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

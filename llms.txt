@@ -8,6 +8,7 @@
 
 ## Key capabilities
 - Lists open and recent Grok, Codex, and Agy sessions with optional SSH peer support
+- Optional `~/.config/agent-sessions/config.json` `consolidate` globs group matching directories (real `cwd` and resume stay unchanged)
 - Server-side filtered API: `GET /api/sessions?no_peer=1&cli=grok&older_than_days=30&limit=20`
 - Self-discovery schema: `GET /api/schema`
 - Transcript inspection: `GET /api/sessions/<cli>/<id>?max_turns=40&max_chars=1200`

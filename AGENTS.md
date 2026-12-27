@@ -13,6 +13,13 @@ selects an optional key; `AGENT_SESSIONS_PEER_SCRIPT` selects the remote script
 optional header link. Resume commands run on the owning host. Use `no_peer=true`
 or CLI `--no-peer` to avoid peer collection and lookup waits.
 
+Optional local config is `~/.config/agent-sessions/config.json`
+(`AGENT_SESSIONS_CONFIG` overrides the path). `consolidate` lists absolute
+directory prefixes or globs such as `/tmp/team-swarm*`. Matching rows gain a
+`group` label, the pattern's literal prefix, and share one directory group.
+`cwd` and `resume` stay on the real directory. A missing file leaves rows
+unchanged. Recent consolidated groups start collapsed on the board.
+
 ## HTTP API
 
 ### Discovery
