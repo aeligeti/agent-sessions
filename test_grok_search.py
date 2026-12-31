@@ -219,7 +219,7 @@ class ConsolidateConfigTest(unittest.TestCase):
                     "recent": [
                         {"cwd": "/tmp/other/leaf", "resume": "cd /tmp/other/leaf && grok --resume 'x'"},
                         {"cwd": "/tmp/other", "resume": "grok"},
-                        {"cwd": "/home/ae/proj", "resume": "cd /home/ae/proj && grok --resume 'y'", "group": "stale"},
+                        {"cwd": "/tmp/unmatched-proj", "resume": "cd /tmp/unmatched-proj && grok --resume 'y'", "group": "stale"},
                         {"cwd": "/tmp/team-swarm", "resume": "grok"},
                     ],
                 }
@@ -231,7 +231,7 @@ class ConsolidateConfigTest(unittest.TestCase):
         self.assertEqual(payload["recent"][0]["group"], "/tmp/other")
         self.assertEqual(payload["recent"][1]["group"], "/tmp/other")
         self.assertNotIn("group", payload["recent"][2])
-        self.assertEqual(payload["recent"][2]["cwd"], "/home/ae/proj")
+        self.assertEqual(payload["recent"][2]["cwd"], "/tmp/unmatched-proj")
         self.assertEqual(payload["recent"][3]["group"], "/tmp/team-swarm")
 
     def test_missing_file_is_a_no_op(self) -> None:
