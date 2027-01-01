@@ -161,7 +161,7 @@ python3 server.py --inspect <id> --cli codex --max-turns 20 --max-chars 12000 --
 ## Related tools
 
 - [port-checkout](https://github.com/aeligeti/port-checkout) — localhost port lease manager & `PreToolUse` agent guard hook
-- [usage-dashboard](https://github.com/aeligeti/usage-dashboard) — agent-native quota monitor & OpenAI-compatible router for Grok, Codex, and Antigravity
+- [token-budget](https://github.com/aeligeti/token-budget) — local AI token budget, credits & 5-hour/weekly quota tracker for Grok, Codex, and Antigravity
 
 ## License
 
